@@ -1,5 +1,5 @@
 // 하루 일본어 한 문장 — 하루에 새 문장 하나, 듣기·따라 말하기·퀴즈. 기록은 이 폰(localStorage)에만 저장.
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.0.2';
 const KEY = 'jp1-state';
 const N = SENTENCES.length;
 const $ = (s, r = document) => r.querySelector(s);
@@ -23,7 +23,7 @@ function load() {
   return Object.assign({ seen: [], lastDay: '', cur: -1, done: {}, stars: [], wrong: {}, voice: '', rate: 0.85, hide: false }, s);
 }
 let S = load();
-const save = () => localStorage.setItem(KEY, JSON.stringify(S));
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* 저장 공간이 꽉 차도 화면은 계속 동작 */ } };
 
 // 날이 바뀌면 새 문장 하나를 연다(빠진 날은 쌓이지 않음)
 function ensureToday() {
@@ -57,10 +57,13 @@ function waitVoices(ms = 1500) {
 }
 let voiceWarned = false;
 const NO_VOICE = '이 기기에 일본어 목소리가 없어요. 폰 설정 → 텍스트 음성 변환(TTS)에서 일본어를 설치해 주세요';
+let sayNo = 0;
 async function speak(text, rate, times = 1, el) {
   if (!window.speechSynthesis) { toast('이 브라우저는 소리 읽기를 지원하지 않아요'); return; }
+  const no = ++sayNo;
   speechSynthesis.cancel();
   await waitVoices();
+  if (no !== sayNo) return; // 기다리는 사이 다시 누르거나 화면을 옮김
   if (!voices.length && !voiceWarned) { voiceWarned = true; toast(NO_VOICE); }
   const v = chooseVoice();
   for (let i = 0; i < times; i++) {
@@ -76,16 +79,20 @@ const sayIdx = (idx, rate, times, el) => speak(JP.ttsText(ITEMS[idx].src), rate,
 const rubyHTML = (src) => JP.parseRuby(src).map((x) => (x.r ? `<ruby>${esc(x.s)}<rt>${esc(x.r)}</rt></ruby>` : esc(x.s))).join('');
 const jaOpt = (idx) => `<span class="jp" lang="ja">${esc(ITEMS[idx].ja)}</span><span class="kana" lang="ja">${esc(ITEMS[idx].kana)}</span>`;
 
+// 마이크는 하나만: 다시 누르거나 화면을 옮기면 앞 녹음을 멈추고, 앞 녹음의 늦은 결과는 버린다
+let micNo = 0, micStop = null;
+function micOff() { micNo++; const f = micStop; micStop = null; if (f) try { f(); } catch (e) { /* 이미 끝남 */ } return micNo; }
 // ── 따라 말하기(크롬) ──
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 function listen(idx, out) {
   if (!SR) { out.innerHTML = '<div class="note">이 브라우저는 따라 말하기를 지원하지 않아요. 폰 <b>크롬</b>에서 열어 주세요.</div>'; return; }
   const it = ITEMS[idx];
-  const rec = new SR();
+  const no = micOff(), rec = new SR(); micStop = () => rec.abort();
   rec.lang = 'ja-JP'; rec.interimResults = false; rec.maxAlternatives = 3;
   out.innerHTML = '<div class="listening">🎤 듣고 있어요… 일본어 문장을 소리 내어 읽어 주세요</div>';
   let got = false;
   rec.onresult = (e) => {
+    if (no !== micNo) return;
     got = true;
     let best = null;
     Array.from(e.results[0]).forEach((a) => { const r = JP.scoreSpeech(it.src, a.transcript, DICT); if (!best || r.pct > best.pct) best = Object.assign(r, { said: a.transcript }); });
@@ -96,8 +103,8 @@ function listen(idx, out) {
     const msg = best.pct >= 90 ? '🎉 아주 좋아요!' : best.pct >= 60 ? '👍 거의 맞았어요. 빨간 글자만 다시!' : '🙂 한 번 더 해 볼까요? 천천히 듣고 따라 해 보세요.';
     out.innerHTML = `<div class="said"><div class="score">${best.pct}점</div><div>${msg}</div><div class="marks" lang="ja">${marks}</div><div class="muted">들린 말: “<span lang="ja">${esc(best.said)}</span>”</div><div class="muted small">한자로 들려도 읽는 소리(가나)로 맞춰 봐요.</div></div>`;
   };
-  rec.onerror = (e) => { got = true; out.innerHTML = `<div class="note">${e.error === 'not-allowed' ? '마이크 사용을 허용해 주세요 (주소창 왼쪽 자물쇠 → 마이크).' : e.error === 'no-speech' ? '소리가 들리지 않았어요. 다시 눌러 말해 주세요.' : e.error === 'language-not-supported' ? '이 폰에서 일본어 듣기를 지원하지 않아요.' : '듣지 못했어요 (' + esc(e.error) + '). 인터넷 연결을 확인해 주세요.'}</div>`; };
-  rec.onend = () => { if (!got) out.innerHTML = '<div class="note">소리가 들리지 않았어요. 다시 눌러 말해 주세요.</div>'; };
+  rec.onerror = (e) => { if (no !== micNo) return; got = true; out.innerHTML = `<div class="note">${e.error === 'not-allowed' ? '마이크 사용을 허용해 주세요 (주소창 왼쪽 자물쇠 → 마이크).' : e.error === 'no-speech' ? '소리가 들리지 않았어요. 다시 눌러 말해 주세요.' : e.error === 'language-not-supported' ? '이 폰에서 일본어 듣기를 지원하지 않아요.' : e.error === 'audio-capture' ? '마이크를 찾지 못했어요.' : '듣지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요.'}</div>`; };
+  rec.onend = () => { if (!got && no === micNo) out.innerHTML = '<div class="note">소리가 들리지 않았어요. 다시 눌러 말해 주세요.</div>'; };
   try { rec.start(); } catch (e) { out.innerHTML = '<div class="note">마이크를 열지 못했어요.</div>'; }
 }
 
@@ -155,7 +162,7 @@ function renderToday() {
     if (a === 'say') sayIdx(idx, null, 1, line);
     else if (a === 'slow') sayIdx(idx, 0.6, 1, line);
     else if (a === 'three') sayIdx(idx, null, 3, line);
-    else if (a === 'mic') { if (window.speechSynthesis) speechSynthesis.cancel(); listen(idx, $('#micOut')); }
+    else if (a === 'mic') { if (window.speechSynthesis) { sayNo++; speechSynthesis.cancel(); } listen(idx, $('#micOut')); }
     else if (a === 'hide') { S.hide = !S.hide; save(); render(); }
     else if (a === 'prev') { S.cur--; save(); render(); }
     else if (a === 'next') { S.cur++; save(); render(); }
@@ -313,7 +320,7 @@ function renderSet() {
     </div>
     <div class="card"><h2>앱 정보</h2>
       <div class="muted">하루 일본어 한 문장 v${APP_VERSION}<br>여행·식당·쇼핑·병원에서 바로 쓰는 문장 ${N}개<br>기록은 이 폰에만 저장됩니다.<br>폰 홈 화면에 추가: 크롬 ⋮ → '홈 화면에 추가' 또는 '앱 설치'</div>
-      ${updButton(APP_VERSION)}
+      ${window.updButton ? updButton(APP_VERSION) : ''}
     </div>`;
   const vs = $('#voice'); if (vs) vs.onchange = () => { S.voice = vs.value; save(); speak('こんにちは。'); };
   const r = $('#rate'); r.oninput = () => { S.rate = +r.value; $('#rv').textContent = S.rate.toFixed(2); save(); };
@@ -324,7 +331,8 @@ function renderSet() {
 
 function render() {
   document.querySelectorAll('.tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
-  if (window.speechSynthesis && tab !== 'quiz') speechSynthesis.cancel();
+  if (window.speechSynthesis && tab !== 'quiz') { sayNo++; speechSynthesis.cancel(); }
+  micOff();
   ({ today: renderToday, quiz: renderQuiz, list: renderList, set: renderSet })[tab]();
   window.scrollTo(0, 0);
 }
